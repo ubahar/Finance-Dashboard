@@ -2,7 +2,7 @@ import { RawRow, Holding, PortfolioResponse } from './types';
 
 export function processPortfolio(rows: RawRow[], metadata: Map<string, number>): PortfolioResponse {
   const holdings: Holding[] = rows.map((row): Holding => {
-    const isStockOption = row.category.toLowerCase() === 'stock options';
+    const isStockOption = row.category === 'Stock Options';
     let gbpValue = 0;
 
     if (isStockOption) {

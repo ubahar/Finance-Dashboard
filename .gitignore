@@ -30,3 +30,5 @@ pnpm-debug.log*
 *.njsproj
 *.sln
 *.sw?
+
+/server/carbon-clover-472611-c3-3cd8cebf77ae.json
