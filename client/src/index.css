@@ -1,0 +1,74 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@theme inline {
+  --color-primary: hsl(152, 40%, 45%);
+  --color-primary-foreground: hsl(0, 0%, 100%);
+  --color-input: hsl(220, 13%, 88%);
+  --color-ring: hsl(152, 40%, 45%);
+}
+
+@layer base {
+  :root {
+    --background: 220 20% 97%;
+    --foreground: 220 15% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 220 15% 12%;
+    --border: 220 13% 91%;
+    --accent: 152 40% 45%;
+    --accent-foreground: 0 0% 100%;
+    --muted: 220 13% 95%;
+    --muted-foreground: 220 10% 50%;
+    --destructive: 0 72% 51%;
+    --primary: 152 40% 45%;
+    --primary-foreground: 0 0% 100%;
+    --input: 220 13% 88%;
+    --ring: 152 40% 45%;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  border-color: hsl(var(--border));
+}
+
+body {
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: 'Inter', system-ui, sans-serif;
+  margin: 0;
+  min-height: 100vh;
+}
+
+.card-shadow {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.animate-fade-slide {
+  animation: fadeSlideUp 0.4s ease forwards;
+  opacity: 0;
+}
+
+.animate-spin {
+  animation: spin 0.8s linear infinite;
+}
+
+.delay-100 { animation-delay: 0.05s; }
+.delay-200 { animation-delay: 0.1s; }
+.delay-300 { animation-delay: 0.15s; }
