@@ -1,3 +1,509 @@
+# Phase 8 TODO
+
+## Goal
+Create a dedicated Investments page that:
+- Lists all holdings where `type = 'Investment'` (from Supabase `holdings` table)
+- Shows GBP-converted value per holding
+- Allows inline editing of `annual_growth` per holding with optimistic UI + save feedback
+- Shows a stocks vs bonds pie chart aggregated across all holdings (from `investment_breakdown`)
+- Shows a projection line chart — one line per holding, data points at year 0, 2, 4 … 20
+
+---
+
+## Architecture
+
+### Data Flow
+```
+Supabase: holdings (type='Investment') + investment_breakdown
+    +
+Google Sheets metadata: FX rates (for GBP conversion)
+    ↓ (GET /api/investments)
+Client: useInvestments hook (TanStack Query)
+    ↓
+InvestmentsPage (KPI + EditableHoldingsList + StocksBondsPie + ProjectionChart)
+
+PATCH /api/investments/:id/annual-growth
+    → Supabase holdings.annual_growth update
+    → Optimistic UI: local state update → success/error toast
+```
+
+---
+
+## New Types (`server/src/types.ts`)
+
+```ts
+interface InvestmentBreakdown {
+  asset_type: 'stocks' | 'bonds';
+  allocation_pct: number;
+}
+
+interface InvestmentHolding {
+  id: string;
+  institute: string;
+  name: string;
+  face_value: number;
+  currency: string;
+  gbp_value: number;
+  annual_growth: number | null;   // decimal, e.g. 0.07 = 7%
+  breakdown: InvestmentBreakdown[];
+}
+
+interface InvestmentsResponse {
+  holdings: InvestmentHolding[];
+  lastFetched: string;
+}
+```
+
+---
+
+## Backend Changes
+
+### `server/src/supabaseService.ts` — new function
+```ts
+getInvestmentHoldings(fxRates: Map<string, number>): Promise<InvestmentHolding[]>
+```
+- Query: `holdings WHERE type = 'Investment'`, selecting `id, institute, name, face_value, currency, annual_growth`
+- For each holding: fetch `investment_breakdown WHERE holding_id = holding.id`, selecting `asset_type, allocation_pct`
+- GBP conversion: `gbp_value = face_value * (currency === 'GBP' ? 1 : fxRates.get(currency) ?? 0)`
+- Returns `InvestmentHolding[]`
+
+### `server/src/supabaseService.ts` — new function
+```ts
+updateAnnualGrowth(holdingId: string, annualGrowth: number): Promise<void>
+```
+- `UPDATE holdings SET annual_growth = $annualGrowth WHERE id = $holdingId`
+- Throws on Supabase error
+
+### `server/src/index.ts` — new endpoints
+
+**`GET /api/investments`**
+1. Call `getMetadata()` for FX rates
+2. Call `getInvestmentHoldings(fxRates)`
+3. Return `InvestmentsResponse`
+
+**`PATCH /api/investments/:id/annual-growth`**
+- Body: `{ annualGrowth: number }`
+- Validate: must be a finite number, reasonable range (-1 to 1 i.e. -100% to 100%)
+- Call `updateAnnualGrowth(id, annualGrowth)`
+- Return `{ success: true }` or 400/500
+
+---
+
+## Frontend Changes
+
+### New files
+| File | Purpose |
+|---|---|
+| `client/src/api/investments.ts` | `fetchInvestments()` + `patchAnnualGrowth()` |
+| `client/src/hooks/useInvestments.ts` | TanStack Query wrapper for GET |
+| `client/src/pages/InvestmentsPage.tsx` | Main page component |
+
+### Updated files
+| File | Change |
+|---|---|
+| `client/src/App.tsx` | Add route `/investments` |
+| `client/src/components/NavBar.tsx` | Add "Investments" nav link |
+
+---
+
+## Page Layout
+```
+┌────────────────────────────────────────────────────────────┐
+│ Investments                                                 │
+│ ┌────────────────┐ ┌─────────────────────────────────────┐ │
+│ │ Total Value    │ │ Wtd. Avg. Return                    │ │
+│ │ £X,XXX,XXX    │ │ X.X%                                │ │
+│ └────────────────┘ └─────────────────────────────────────┘ │
+├────────────────────────────────────────────────────────────┤
+│ Holdings (editable annual growth)                           │
+│ Name | Institute | Value | Annual Growth | Status          │
+│  … rows with inline number input for annual growth         │
+├────────────────────────────────────────────────────────────┤
+│ ┌───────────────────────┐ ┌───────────────────────────────┐│
+│ │ Stocks vs Bonds       │ │ Projection (20yr, 2yr steps)  ││
+│ │ Pie chart             │ │ Line chart, 1 line/holding    ││
+│ └───────────────────────┘ └───────────────────────────────┘│
+└────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Detailed Component Specs
+
+### KPI Cards
+- **Total Investment Value**: sum of `gbp_value` across all holdings
+- **Weighted Avg. Return**: `sum(gbp_value * annual_growth) / sum(gbp_value)`, formatted as `X.X%`; holdings with `null` annual_growth excluded from both numerator and denominator
+
+### Editable Holdings List
+- Table columns: Name, Institute, Allocation Bar, Value (GBP), Annual Growth (%), Status
+- **Allocation Bar** column: always-visible thin horizontal stacked bar showing stocks (accent colour) vs bonds (muted colour) split by `allocation_pct`; holdings with no breakdown show a neutral "Unallocated" bar
+- **Expand/collapse**: chevron `›` / `∨` at start of each row; click toggles sub-rows
+  - Sub-row for stocks: asset type label, allocation %, GBP value
+  - Sub-row for bonds: same
+  - Sub-rows styled slightly inset with muted background
+- **Annual Growth** column: number input (step 0.1, min -100, max 100), value shown as percentage (e.g. `7.0`)
+- On input blur (or Enter): trigger save
+- **Optimistic UI flow**:
+  1. Update local state immediately
+  2. PATCH `/api/investments/:id/annual-growth` with `{ annualGrowth: value / 100 }` (convert % to decimal)
+  3. Success → show brief "Saved" indicator in Status cell, auto-clear after 2s
+  4. Failure → revert local value to previous, show "Failed" indicator in Status cell
+- Status cell: idle = empty, saving = spinner, success = "✓ Saved" (accent colour), error = "✗ Failed" (destructive colour)
+
+### Stocks vs Bonds Pie Chart
+- For each holding: distribute `gbp_value` across breakdown rows
+  - e.g. holding worth £10k, 60% stocks → £6k stocks; 40% bonds → £4k bonds
+- Sum across all holdings → total stocks GBP, total bonds GBP
+- Holdings with no `breakdown` rows contribute entirely to an "Unallocated" slice
+- Recharts `PieChart` with `Pie`, `Tooltip`, `Legend`
+- Colors: accent for stocks, muted for bonds, neutral for unallocated
+
+### Projection Line Chart
+- X-axis: year 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20
+- Y-axis: GBP, compact format (£Xk / £Xm)
+- One `Line` per holding: `value_t = gbp_value * (1 + annual_growth)^t`
+- Holdings with `annual_growth = null` shown as a flat line (0% growth)
+- Color palette: cycle through `CHART_COLORS` array (same as used in StockOptionsPage)
+- Legend shows holding name per line
+- Tooltip shows all holdings' values at the hovered year
+
+---
+
+## Implementation Steps
+
+### Step 1 — Types (`server/src/types.ts`)
+- Add `InvestmentBreakdown`, `InvestmentHolding`, `InvestmentsResponse`
+
+### Step 2 — Supabase service (`server/src/supabaseService.ts`)
+- Add `getInvestmentHoldings(fxRates)`
+- Add `updateAnnualGrowth(holdingId, annualGrowth)`
+
+### Step 3 — Backend endpoints (`server/src/index.ts`)
+- Add `GET /api/investments`
+- Add `PATCH /api/investments/:id/annual-growth` with input validation
+
+### Step 4 — API client (`client/src/api/investments.ts`)
+- `fetchInvestments(): Promise<InvestmentsResponse>`
+- `patchAnnualGrowth(id, annualGrowth): Promise<void>`
+
+### Step 5 — Hook (`client/src/hooks/useInvestments.ts`)
+- `useInvestments()` using TanStack Query
+
+### Step 6 — Page (`client/src/pages/InvestmentsPage.tsx`)
+- KPI cards (total value, weighted avg return)
+- Editable holdings list with optimistic UI + status indicators
+- Stocks/bonds pie chart
+- Projection line chart (20yr, 2yr steps, one line per holding)
+
+### Step 7 — Navigation
+- Add "Investments" to `NavBar.tsx`
+- Add route to `App.tsx`
+
+---
+
+## Unit Tests
+
+### Test file: `server/src/investmentsProcessor.test.ts`
+
+| Test | What it covers |
+|---|---|
+| GBP conversion for non-GBP holding | `face_value × fxRate` is correct |
+| GBP holding passes through unchanged | rate = 1 |
+| Missing FX rate → gbp_value = 0, no crash | Graceful fallback |
+| Weighted avg return excludes null growth holdings | Numerator and denominator both skip nulls |
+| Projection at year 0 equals gbp_value | `(1+r)^0 = 1` |
+| Projection compounds correctly | `value * (1+r)^t` matches manual calc |
+| Null annual_growth treated as 0 in projection | Flat line |
+| Stocks/bonds split sums allocation_pct correctly | £10k at 60% stocks → £6k |
+| Holdings with no breakdown → "Unallocated" | No crash, bucket assigned |
+| PATCH validates annual_growth is finite | Non-number body → 400 |
+| PATCH rejects values outside -1 to 1 | Out-of-range → 400 |
+
+### Security Risks
+| Risk | Mitigation |
+|---|---|
+| **Mass assignment via PATCH body** | Only accept `annualGrowth` field; ignore other body keys |
+| **UUID path parameter injection** | Supabase uses parameterised queries; UUID format validation |
+| **annual_growth range abuse** | Server validates `-1 ≤ value ≤ 1`; DB has no constraint |
+| **Projection overflow** | Cap year range at 20; `isFinite()` check on computed values |
+| **XSS via holding names** | React JSX escaping; no `dangerouslySetInnerHTML` |
+
+---
+
+## Awaiting Approval
+> Phase 8 plan complete. Waiting for approval before writing any code.
+
+---
+
+# Phase 7 TODO
+
+## Goal
+Create a dedicated Stock Options page that:
+- Shows vesting schedule (from Supabase `stock_option_tranches`)
+- Shows a cumulative value line chart over time based on the vesting schedule
+- Allows user to adjust stock price and see the impact in real time
+- Uses Supabase as the primary datasource (tranches + holdings), with Google Sheets metadata for current stock prices
+- Shows tax-adjusted values using the existing `stockTaxRate` from the portfolio API
+- Shows an annual vesting summary grouped by calendar year
+- Shows "time to vest" per tranche in the schedule table
+- Highlights large vesting events (cliff batches)
+
+---
+
+## Architecture
+
+### Data Flow
+```
+Supabase: holdings (category='Stock Options') + stock_option_tranches
+    +
+Google Sheets: metadata (for current stock price per symbol)
+    ↓ (GET /api/stock-options)
+Client: useStockOptions hook (TanStack Query)
+    ↓
+StockOptionsPage (VestingTable + CumulativeChart + PriceEditor)
+```
+
+### Why Google Sheets for price?
+Current stock prices are dynamic and already fetched from metadata in Google Sheets. Supabase holds the structural data (tranches). The backend endpoint combines both sources.
+
+---
+
+## New Types (`server/src/types.ts`)
+
+```ts
+interface StockOptionTranche {
+  id: string;
+  num_shares: number;
+  vesting_month: number; // 1–12
+  vesting_year: number;
+}
+
+interface StockOptionHolding {
+  id: string;
+  institute: string;
+  name: string;       // display name (holdings.name)
+  symbol: string;     // stock symbol (holdings.type)
+  currency: string;
+  currentPriceGbp: number;  // price per share, converted to GBP
+  totalShares: number;      // sum of all tranches' num_shares
+  totalValueGbp: number;    // totalShares × currentPriceGbp
+  tranches: StockOptionTranche[];
+}
+
+interface StockOptionsResponse {
+  holdings: StockOptionHolding[];
+  lastFetched: string;
+}
+```
+
+---
+
+## Backend Changes
+
+### `server/src/supabaseService.ts` — new function
+```ts
+getStockOptionHoldings(): Promise<{ holding, tranches[] }[]>
+```
+- Query: `holdings WHERE category ILIKE 'stock options'`
+- For each holding: fetch all rows from `stock_option_tranches WHERE holding_id = holding.id`
+- Returns raw data; price attachment done in the endpoint handler
+
+### `server/src/index.ts` — new endpoint
+```
+GET /api/stock-options
+```
+1. Call `getMetadata()` from `sheetsService` (reuses existing function — gets FX rates + stock prices)
+2. Call `getStockOptionHoldings()` from `supabaseService`
+3. For each holding:
+   - Look up `metadata.get(holding.type)` → current price
+   - Convert to GBP if currency is not GBP (apply FX rate)
+   - Compute `totalShares = sum(tranche.num_shares)`
+   - Compute `totalValueGbp = totalShares × currentPriceGbp`
+4. Return `StockOptionsResponse`
+
+---
+
+## Frontend Changes
+
+### New files
+| File | Purpose |
+|---|---|
+| `client/src/api/stockOptions.ts` | HTTP fetch for `/api/stock-options` |
+| `client/src/hooks/useStockOptions.ts` | TanStack Query wrapper |
+| `client/src/pages/StockOptionsPage.tsx` | Main page component |
+
+### `client/src/components/NavBar.tsx` — update
+- Add "Stock Options" nav link pointing to `/stock-options`
+
+### `client/src/App.tsx` — update
+- Add route: `<Route path="/stock-options" element={<StockOptionsPage />} />`
+
+---
+
+## `StockOptionsPage.tsx` — Layout
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Stock Options                                               │
+│  ┌──────────────┐ ┌──────────────┐ ┌──────────────────────┐ │
+│  │ Total Vested │ │ Future Value │ │ After-Tax Toggle      │ │
+│  │ £X,XXX       │ │ £X,XXX       │ │ [switch] Apply Tax    │ │
+│  └──────────────┘ └──────────────┘ └──────────────────────┘ │
+├─────────────────────────────────────────────────────────────┤
+│  Price Adjustment (per symbol)                               │
+│  SYMB | Current £X.XX | Adjusted [  input  ] | Reset        │
+├─────────────────────────────────────────────────────────────┤
+│  Cumulative Vesting Chart (line chart)                       │
+│  X: months | Y: cumulative GBP value (gross + after-tax)    │
+│  Vertical "today" line | Cliff events highlighted            │
+├─────────────────────────────────────────────────────────────┤
+│  Annual Vesting Summary                                      │
+│  Year | Shares | Gross Value | After-Tax Value              │
+├─────────────────────────────────────────────────────────────┤
+│  Vesting Schedule Table                                      │
+│  Symbol | Date | Time to Vest | Shares | Value | After-Tax  │
+│  Past tranches muted | Cliff rows highlighted                │
+└─────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Detailed Component Specs
+
+### Tax Toggle
+- State: `applyTax: boolean` (default: `false`) at page level
+- Fetches `stockTaxRate` by calling `GET /api/portfolio` (already exists) or passes it via the stock-options endpoint
+  - **Preferred**: include `stockTaxRate` in `StockOptionsResponse` so only one API call is needed
+- After-tax value = `grossValue × (1 - stockTaxRate / 100)`
+- Toggle drives KPIs, chart second line, annual summary, and vesting table
+
+### Price Editor (inline in page, above chart)
+- One row per unique stock symbol
+- Columns: Symbol | Current Price | Adjusted Price (number input)
+- Reset button to restore all adjusted prices to current
+- State: `adjustedPrices: Record<string, number>` (keyed by symbol, init from `currentPriceGbp`)
+- Drives chart, annual summary, and vesting table
+
+### Cumulative Vesting Chart
+- Data: all tranches across all holdings, sorted by `(vesting_year, vesting_month)`
+- For each unique vesting date point:
+  ```ts
+  cumulativeGross = sum over all symbols of (
+    sum(num_shares for tranches with vestingDate <= point) × adjustedPrices[symbol]
+  )
+  cumulativeAfterTax = cumulativeGross × (1 - stockTaxRate / 100)
+  ```
+- When `applyTax` is on: show two lines (Gross + After-Tax); otherwise show one line
+- Chart type: `LineChart` (Recharts) — values only change at vesting events
+- X-axis: "MMM YYYY" for each unique vesting month
+- Y-axis: compact GBP format (£Xk / £Xm)
+- Tooltip: gross and after-tax value + tranches vesting on that date
+- Vertical `ReferenceLine` at today's date
+- Cliff events (tranches where a date has unusually high share count — top 25% by shares in that date) shown with a distinct dot
+
+### Annual Vesting Summary
+- Group all tranches by `vesting_year`
+- Columns: Year | Total Shares | Gross Value | After-Tax Value
+- "After-Tax Value" column hidden when `applyTax` is off
+- Current year row highlighted
+- Subtotals use `adjustedPrices` so updates live with price editor
+
+### Vesting Schedule Table
+- Grouped by symbol (one sub-section per holding)
+- Columns: Vesting Date | **Time to Vest** | Shares | Value at Adjusted Price | After-Tax Value
+- **Time to Vest**:
+  - Future: "in X months" (use `differenceInMonths` or manual calc — no date-fns dependency needed)
+  - Past: "Vested" with muted styling
+  - This month: "This month" with accent colour
+- **Cliff highlighting**: if a tranche's `num_shares` is ≥ 2× the average tranche size for that holding, mark it with a visual indicator (e.g. bold or accent border)
+- "After-Tax Value" column shown only when `applyTax` is on
+- Subtotal row per holding (total shares + total value)
+- Grand total row at bottom
+
+### KPI Cards
+- **Total Vested**: sum of tranches where `(vesting_year, vesting_month) ≤ today` × adjustedPrice — gross or after-tax based on toggle
+- **Total Future**: sum of tranches where `(vesting_year, vesting_month) > today` × adjustedPrice — gross or after-tax based on toggle
+- Both cards update live with price editor and tax toggle
+
+### KPI (top of page)
+- "Total Vested Value" = sum of all tranches where vesting date ≤ today × adjustedPrice
+- "Total Future Value" = sum of all tranches where vesting date > today × adjustedPrice
+- Two KPI cards side by side
+
+---
+
+## Implementation Steps
+
+### Step 1 — Types (`server/src/types.ts`)
+- Add `StockOptionTranche`, `StockOptionHolding`, `StockOptionsResponse` interfaces
+- Add `stockTaxRate: number` to `StockOptionsResponse`
+
+### Step 2 — Supabase service (`server/src/supabaseService.ts`)
+- Add `getStockOptionHoldings()` function
+
+### Step 3 — Backend endpoint (`server/src/index.ts`)
+- Add `GET /api/stock-options` combining Sheets metadata + Supabase tranches
+- Include `stockTaxRate` from env/metadata in the response
+
+### Step 4 — API client (`client/src/api/stockOptions.ts`)
+- `fetchStockOptions(): Promise<StockOptionsResponse>`
+
+### Step 5 — Hook (`client/src/hooks/useStockOptions.ts`)
+- `useStockOptions()` using TanStack Query
+
+### Step 6 — Page + components (`client/src/pages/StockOptionsPage.tsx`)
+- `applyTax` toggle state (boolean, default false)
+- `adjustedPrices` state (Record<string, number>)
+- KPI cards (vested / future, gross or after-tax)
+- Price editor
+- Cumulative vesting chart (with optional second after-tax line, today reference line, cliff dots)
+- Annual vesting summary table
+- Vesting schedule table (with time-to-vest, cliff highlighting, after-tax column)
+
+### Step 7 — Navigation
+- Add "Stock Options" to `NavBar.tsx`
+- Add route to `App.tsx`
+
+---
+
+## Unit Tests
+
+### Test file: `server/src/stockOptionsProcessor.test.ts`
+
+| Test | What it covers |
+|---|---|
+| Cumulative value at a given date | Sum only tranches ≤ that date |
+| Future tranches excluded from "vested" KPI | Tranches with future date not counted in vested total |
+| Adjusted price overrides current price | GBP value uses adjusted price when provided |
+| Missing symbol in metadata → value = 0 | No crash, graceful fallback |
+| `num_shares = 0` tranche → no contribution | Edge case |
+| Past/future classification uses current date correctly | Correct boundary handling |
+| After-tax value calculation | `gross × (1 - rate/100)` is correct; rate=0 returns gross unchanged |
+| Tax rate of 100% → after-tax value is 0 | Boundary check |
+| Annual grouping groups tranches by year correctly | All tranches in same year summed together |
+| Cliff detection: tranche ≥ 2× avg share count flagged | Large batch identified correctly |
+| Cliff detection: single-tranche holding never flags cliff | No false positive when only one tranche |
+| Time-to-vest: past date returns "past" | Correct classification |
+| Time-to-vest: same month returns "this month" | Boundary at current month |
+| Time-to-vest: future date returns correct month count | Month arithmetic |
+
+### Security Risks to Cover
+| Risk | Mitigation |
+|---|---|
+| **Adjusted price injection** | Validate adjusted price is a finite positive number before using in calculations |
+| **UUID enumeration** | Supabase UUIDs prevent sequential guessing; RLS policy enforces auth |
+| **Negative num_shares in DB** | Add app-layer check — DB lacks a `CHECK` constraint for this |
+| **Malformed vesting_year** | Sanity-check year is in reasonable range (e.g. 2000–2100) |
+| **XSS via symbol name** | React's JSX escapes strings automatically; no `dangerouslySetInnerHTML` |
+| **Tax rate out of range** | Validate `stockTaxRate` is between 0 and 100 before applying |
+
+---
+
+## Awaiting Approval
+> Phase 7 plan complete. Waiting for approval before writing any code.
+
+---
+
 # Phase 4 TODO
 
 ## Goal

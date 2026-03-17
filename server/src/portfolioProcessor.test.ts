@@ -4,8 +4,9 @@ import { RawRow } from './types';
 
 const baseRow = (overrides: Partial<RawRow> = {}): RawRow => ({
   institute: 'Test Bank',
+  name: 'Savings',
+  category: 'Non Pension',
   type: 'Savings',
-  category: 'Cash',
   liquidity: 'Liquid',
   amount: 1000,
   currency: 'GBP',
@@ -32,7 +33,7 @@ describe('processPortfolio', () => {
 
   it('computes Stock Options value from stock price', () => {
     const { holdings } = processPortfolio(
-      [baseRow({ category: 'Stock Options', type: 'AAPL', amount: 10, currency: '', annualGrowth: null })],
+      [baseRow({ category: 'Stock Options', name: 'AAPL', amount: 10, currency: '', annualGrowth: null })],
       metadata
     );
     expect(holdings[0].gbpValue).toBeCloseTo(2105);
@@ -42,7 +43,7 @@ describe('processPortfolio', () => {
   it('excludes Stock Options from totalGbp', () => {
     const rows: RawRow[] = [
       baseRow({ amount: 1000, currency: 'GBP' }),
-      baseRow({ category: 'Stock Options', type: 'AAPL', amount: 10, currency: '', annualGrowth: null }),
+      baseRow({ category: 'Stock Options', name: 'AAPL', amount: 10, currency: '', annualGrowth: null }),
     ];
     const { totalGbp } = processPortfolio(rows, metadata);
     expect(totalGbp).toBe(1000);

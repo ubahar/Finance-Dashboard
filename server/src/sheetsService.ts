@@ -6,18 +6,14 @@ import { RawRow } from './types';
 
 dotenv.config();
 
-function getAuth() {
-  console.log('Loading Google service account credentials from:', process.env.GOOGLE_SERVICE_ACCOUNT_FILE);
-  const keyFile = path.resolve(process.env.GOOGLE_SERVICE_ACCOUNT_FILE!);
-  return new google.auth.GoogleAuth({
-    keyFile,
-    scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
-  });
-}
+console.log('Loading Google service account credentials from:', process.env.GOOGLE_SERVICE_ACCOUNT_FILE);
+const auth = new google.auth.GoogleAuth({
+  keyFile: path.resolve(process.env.GOOGLE_SERVICE_ACCOUNT_FILE!),
+  scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
+});
+const sheets = google.sheets({ version: 'v4', auth });
 
 export async function getMetadata(): Promise<Map<string, number>> {
-  const auth = getAuth();
-  const sheets = google.sheets({ version: 'v4', auth });
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId: process.env.GOOGLE_SHEET_KEY!,
     range: `'${process.env.METADATA_WORKSHEET_NAME}'!A:B`,
@@ -36,25 +32,24 @@ export async function getMetadata(): Promise<Map<string, number>> {
 }
 
 export async function getData(): Promise<RawRow[]> {
-  const auth = getAuth();
-  const sheets = google.sheets({ version: 'v4', auth });
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId: process.env.GOOGLE_SHEET_KEY!,
-    range: `'${process.env.DATA_WORKSHEET_NAME}'!A:G`,
+    range: `'${process.env.DATA_WORKSHEET_NAME}'!A:H`,
   });
   const rows = response.data.values ?? [];
   // Skip header row
   return rows.slice(1).map((row) => {
-    const rawAmount = parseFloat(String(row[4] ?? ''));
-    const rawGrowth = parseFloat(String(row[6] ?? ''));
+    const rawAmount = parseFloat(String(row[5] ?? ''));
+    const rawGrowth = parseFloat(String(row[7] ?? ''));
     return {
       // Security: treat all values as strings first, never eval
       institute: String(row[0] ?? '').trim(),
-      type: String(row[1] ?? '').trim(),
+      name: String(row[1] ?? '').trim(),
       category: String(row[2] ?? '').trim(),
-      liquidity: String(row[3] ?? '').trim(),
+      type: String(row[3] ?? '').trim(),
+      liquidity: String(row[4] ?? '').trim(),
       amount: isNaN(rawAmount) ? 0 : rawAmount,
-      currency: String(row[5] ?? '').trim(),
+      currency: String(row[6] ?? '').trim(),
       annualGrowth: isNaN(rawGrowth) ? null : rawGrowth,
     };
   });

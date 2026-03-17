@@ -2,24 +2,33 @@ import { RawRow, Holding, PortfolioResponse } from './types';
 
 export function processPortfolio(rows: RawRow[], metadata: Map<string, number>): PortfolioResponse {
   const holdings: Holding[] = rows.map((row): Holding => {
-    const isStockOption = row.category === 'Stock Options';
+    const isStockOption = row.category.toLowerCase() === 'stock options';
     let gbpValue = 0;
 
     if (isStockOption) {
-      const stockPrice = metadata.get(row.type) ?? 0;
+      const stockPrice = metadata.get(row.name) ?? 0;
       gbpValue = row.amount * stockPrice;
     } else {
       const rate = row.currency === 'GBP' ? 1 : (metadata.get(row.currency) ?? 0);
       gbpValue = row.amount * rate;
+     
     }
 
     // Security: ensure gbpValue is a valid finite number
     if (!isFinite(gbpValue) || isNaN(gbpValue)) {
+      
       gbpValue = 0;
     }
 
     return {
-      ...row,
+      institute: row.institute,
+      name: row.name,
+      category: row.category,
+      type: row.type,
+      liquidity: row.liquidity,
+      amount: row.amount,
+      currency: row.currency,
+      annualGrowth: row.annualGrowth,
       gbpValue,
       isStockOption,
     };
@@ -32,6 +41,7 @@ export function processPortfolio(rows: RawRow[], metadata: Map<string, number>):
   return {
     holdings,
     totalGbp,
+    stockTaxRate: parseFloat(process.env.STOCK_TAX_RATE ?? '0'),
     lastFetched: new Date().toISOString(),
   };
 }
